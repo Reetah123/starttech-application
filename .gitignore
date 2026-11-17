@@ -42,3 +42,19 @@ terraform.rc
 # Optional: ignore plan files saved before destroying Terraform configuration
 # Uncomment the line below if you want to ignore planout files.
 # planout
+
+/backend/muchtodo-api
+/backend/muchtodo-api.exe
+
+# Frontend dependencies and build output
+/frontend/node_modules/
+/frontend/dist/
+
+# Local environment files containing secrets
+.env
+.env.*
+!.env.example
+
+# Backend compiled executables
+/backend/muchtodo-api
+/backend/muchtodo-api.exe
