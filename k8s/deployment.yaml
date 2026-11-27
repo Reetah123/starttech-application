@@ -1,0 +1,120 @@
+# ConfigMap mounted as /app/.env.
+# The app's config library (Viper) only reads environment variables for
+# settings it already knows about. This file lists the setting names, and
+# the real values come from the environment variables in the Deployment
+# below (environment variables override the file).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-env-file
+data:
+  .env: |
+    PORT=8080
+    DB_NAME=much_todo_db
+    MONGO_URI=
+    JWT_SECRET_KEY=
+    JWT_EXPIRATION_HOURS=72
+    ENABLE_CACHE=true
+    REDIS_ADDR=
+    REDIS_PASSWORD=
+    LOG_LEVEL=INFO
+    LOG_FORMAT=json
+    COOKIE_DOMAINS=
+    SECURE_COOKIE=true
+    ALLOWED_ORIGINS=
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-api
+  labels:
+    app: backend-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: backend-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: backend-api
+          # The pipeline replaces this line with the image tagged with the git SHA
+          image: 393903547425.dkr.ecr.eu-west-1.amazonaws.com/starttech-backend-api:latest
+          ports:
+            - containerPort: 8080
+          env:
+            # Values from the Kubernetes Secret created by the pipeline
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secrets
+                  key: MONGO_URI
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secrets
+                  key: JWT_SECRET_KEY
+            - name: REDIS_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secrets
+                  key: REDIS_HOST
+            - name: APP_DOMAIN
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secrets
+                  key: APP_DOMAIN
+            # The app reads REDIS_ADDR (host:port), so build it from REDIS_HOST
+            - name: REDIS_ADDR
+              value: "$(REDIS_HOST):6379"
+            - name: ENABLE_CACHE
+              value: "true"
+            - name: COOKIE_DOMAINS
+              value: "$(APP_DOMAIN)"
+            - name: ALLOWED_ORIGINS
+              value: "https://$(APP_DOMAIN)"
+            - name: SECURE_COOKIE
+              value: "true"
+            - name: LOG_FORMAT
+              value: "json"
+            - name: LOG_LEVEL
+              value: "INFO"
+          volumeMounts:
+            - name: env-file
+              mountPath: /app/.env
+              subPath: .env
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: env-file
+          configMap:
+            name: backend-env-file

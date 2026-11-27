@@ -1,0 +1,99 @@
+name: Backend CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "k8s/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  ECR_REPOSITORY: starttech-backend-api
+  EKS_CLUSTER: starttech-cluster
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 1. Tests
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+
+      - name: Run Go tests
+        working-directory: backend
+        run: go test ./...
+
+      # 2. Build, tagged with the git SHA
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker image
+        run: |
+          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${{ github.sha }}"
+          docker build -t "$IMAGE" backend
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      # 3. Vulnerability scan (fails the pipeline on fixable CRITICAL issues)
+      - name: Scan image with Trivy
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.57.1 image \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+
+      # 4. Push
+      - name: Push image to ECR
+        run: docker push "$IMAGE"
+
+      # 5. Point the manifest at the new image
+      - name: Update deployment manifest
+        run: |
+          sed -i "s|image: .*starttech-backend-api:.*|image: ${IMAGE}|" k8s/deployment.yaml
+          grep "image:" k8s/deployment.yaml
+
+      # 6. Deploy to EKS
+      - name: Connect to EKS
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+
+      - name: Create or update app secrets
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          REDIS_HOST: ${{ vars.REDIS_HOST }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: |
+          kubectl create secret generic backend-secrets \
+            --from-literal=MONGO_URI="$MONGO_URI" \
+            --from-literal=JWT_SECRET_KEY="$JWT_SECRET_KEY" \
+            --from-literal=REDIS_HOST="$REDIS_HOST" \
+            --from-literal=APP_DOMAIN="$APP_DOMAIN" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply Kubernetes manifests
+        run: kubectl apply -f k8s/
+
+      # 7. Verify the rollout; roll back if it fails
+      - name: Verify rollout
+        run: kubectl rollout status deployment/backend-api --timeout=300s
+
+      - name: Roll back on failure
+        if: failure()
+        run: bash scripts/rollback.sh
