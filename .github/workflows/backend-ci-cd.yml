@@ -96,8 +96,9 @@ jobs:
 
       # 7. Verify the rollout; roll back if it fails
       - name: Verify rollout
+        id: rollout
         run: kubectl rollout status deployment/backend-api --timeout=300s
 
       - name: Roll back on failure
-        if: failure()
+        if: failure() && steps.rollout.outcome == 'failure'
         run: bash scripts/rollback.sh
